@@ -1,19 +1,18 @@
 <div align="center">
 
-# ticker
+<a href="https://adamalshoomary.github.io/ticker/#gh-light-mode-only"><picture><source media="(prefers-reduced-motion: reduce)" srcset="/.github/readme/still.png"><img src="/.github/readme/logo.webp" alt="ticker. A farmer stands on the name and holds a lamp behind a giant egg, which is the dot of the i. Something alive moves inside the egg." width="838"></picture></a><a href="https://adamalshoomary.github.io/ticker/#gh-dark-mode-only"><picture><source media="(prefers-reduced-motion: reduce)" srcset="/.github/readme/still-dark.png"><img src="/.github/readme/logo-dark.webp" alt="ticker. A farmer stands on the name and holds a lamp behind a giant egg, which is the dot of the i. Something alive moves inside the egg." width="838"></picture></a>
 
 **See what a long command is doing, in plain words.**
-
-[![Release](https://img.shields.io/github/v/release/adamalshoomary/ticker?label=release&color=e0125f)](https://github.com/adamalshoomary/ticker/releases/latest)
-[![Licence](https://img.shields.io/badge/licence-MIT-718096)](/ticker/LICENSE)
 
 <a href="https://adamalshoomary.github.io/ticker/"><img src="/.github/site/install-button.svg" alt="Install ticker" height="44"></a>
 
 </div>
 
-<a href="https://adamalshoomary.github.io/ticker/"><img src="/.github/site/card.png" alt="A dark barn at night. A farmer holds a lamp behind an egg taller than he is. The light shows a small creature curled up inside, with one eye open. A hen looks up at it. The words say: ticker. Is it still going in there? A crate on the right carries the keys Install, Copy and GitHub."></a>
+<a href="https://adamalshoomary.github.io/ticker/#gh-light-mode-only"><picture><source media="(prefers-reduced-motion: reduce)" srcset="/.github/readme/line-still.png"><img src="/.github/readme/line.webp" alt="A chat with a running command: Installing the packages and running the tests, 48s. Under it, ticker's orange wave and its line: Step 2 of 2, pytest: 319 of 361 tests done, 1 failed (test_refund_twice)." width="838"></picture></a><a href="https://adamalshoomary.github.io/ticker/#gh-dark-mode-only"><picture><source media="(prefers-reduced-motion: reduce)" srcset="/.github/readme/line-still-dark.png"><img src="/.github/readme/line-dark.webp" alt="A chat with a running command: Installing the packages and running the tests, 48s. Under it, ticker's orange wave and its line: Step 2 of 2, pytest: 319 of 361 tests done, 1 failed (test_refund_twice)." width="838"></picture></a>
 
-## Install
+A command that runs for 30 seconds gets a line under it. The line says which step runs, how far it is and what failed. For a command that only waits, it says what it waits for. The line goes when the command ends. Commands in the background get the line too.
+
+### Install
 
 Paste this into Claude Code:
 
@@ -28,11 +27,7 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, then *
 
 </details>
 
-## What you see
-
-![A running command's row, "Running the requests tests, 40s". Under it, ticker's orange wave and line: "319 of 361 tests done, 1 failed (TestTimeout::test_connect_timeout[timeout0])".](/ticker/docs/line.png)
-
-A command that runs for 30 seconds gets a line under it. The line says which step runs, how far it is and what failed. For a command that only waits, it says what it waits for. The line goes when the command ends. Commands in the background get the line too.
+### More
 
 <details>
 <summary>Privacy</summary>

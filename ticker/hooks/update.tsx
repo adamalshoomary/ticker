@@ -3,7 +3,7 @@ import type { BoxProps, ElementConstructor, EngineInterface, On, RenderChildren,
 
 import { arrowBusy, arrowIn, arrowStill, BAND_W, ICON_PX } from './icons'
 
-// The update check, the same file in each of Adam's mods. Once a day at most,
+// The update check, the same file in each of my mods. Once a day at most,
 // read the mod's plugin.json on GitHub's main branch, the file
 // `claude plugin update` reads too: `<mod>/.claude-plugin/plugin.json` where
 // the repository keeps the mod in a folder of its name, else the one at the

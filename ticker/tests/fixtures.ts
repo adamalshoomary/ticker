@@ -1,4 +1,4 @@
-// Command output shaped like the real runs in the Q6 research, with neutral
+// Command output shaped like real runs, with neutral
 // paths. Each is what the output file held at one moment.
 
 const unitNames = [

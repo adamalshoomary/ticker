@@ -1,10 +1,10 @@
 name: pages
 
-# Publishes site/ to GitHub Pages: the one-click install page and the link preview card.
+# Publishes .github/site/ to GitHub Pages: the one-click install page and the link preview card.
 on:
   push:
     branches: [main]
-    paths: ["ticker/site/**", ".github/workflows/pages.yml"]
+    paths: [".github/site/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -27,6 +27,6 @@ jobs:
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: ticker/site
+          path: .github/site
       - id: deployment
         uses: actions/deploy-pages@v5

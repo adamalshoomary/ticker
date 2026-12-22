@@ -10,7 +10,7 @@
     {
       "name": "ticker",
       "source": "./ticker",
-      "description": "A plain-words line in the spinner row while a long shell command runs."
+      "description": "A plain-words line under a long shell command while it runs."
     }
   ]
 }

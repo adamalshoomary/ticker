@@ -1,18 +1,17 @@
 // The text work behind ticker, with no `$` in it: clean a running
 // command's output, count what known tools report across the whole output,
-// mask secrets, write the rules line, build the model's prompt and check its
-// reply. The tests feed it saved output directly.
+// mask secrets and write the line. The tests feed it saved output directly.
+
+import type { Doing } from './steps'
 
 const ESC = String.fromCharCode(27)
 const BEL = String.fromCharCode(7)
 const ANSI = new RegExp(`${ESC}\\[[0-9;?]*[ -/]*[@-~]|${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}[@-Z\\\\-_]`, 'g')
 
-/** Longest line shown in the spinner row or under the command's row. */
+/** Longest line shown under the command's row. */
 export const MAX_LINE = 90
-/** Newest lines kept for the model and the rules. */
+/** Newest lines kept for the rules. */
 const KEEP_LATEST = 25
-/** Failure lines kept for the model; the newest win. */
-const KEEP_FAILURES = 20
 /** Longest unfinished line kept between reads (a progress bar redrawn with \r). */
 const MAX_CARRY = 8192
 
@@ -27,8 +26,8 @@ export function cleanLine(raw: string): string {
   return (parts[parts.length - 1] ?? '').trimEnd()
 }
 
-// Secrets that a command may print while it runs. The newest lines go to the
-// model several times a minute, so they are masked before anything reads them.
+// Secrets that a command may print while it runs. Any line can end up
+// on screen, so each one is masked before anything reads it.
 const SECRET_SHAPES: readonly RegExp[] = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g,
   /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g,
@@ -44,7 +43,7 @@ const SECRET_SHAPES: readonly RegExp[] = [
 const OPAQUE = /\b[A-Za-z0-9_+=-]{40,}/g
 const isOpaque = (run: string) => (/\d/.test(run) && /[A-Z]/.test(run) && /[a-z]/.test(run) && !/[a-z]_[a-z]/.test(run)) || /^[0-9a-f]{40,}$/i.test(run)
 const SECRET_ASSIGNED =
-  /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credentials?|auth))(["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi
+  /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credentials?|auth))(["']?\s*[:=]\s*["']?)(?!\[hidden\])[^\s"',;]{4,}/gi
 const SECRET_HEADER = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const SECRET_IN_URL = /(\/\/)[^\s/:@]+:[^\s/@]+@/g
 
@@ -66,8 +65,18 @@ type Tests = {
   files?: { passed: number; failed: number }
   /** The runner printed its closing summary. */
   isFinal: boolean
+  /** The runner's closing summary gave the counts, so they hold for the whole run. */
+  isSummed?: boolean
+  /** The runner prints a dot for each test. */
+  hasDots?: boolean
+  /** Some results may be missing from the count. */
+  isAtLeast?: boolean
   pending?: string
 }
+
+/** Lines that start with PASS or FAIL, as many a person's own check script prints. */
+type Marks = { pass: number; fail: number }
+const MARK = /^(?:-->|\[\w+\]|[-*•✓✔✗✘×])?\s*(PASS|PASSED|FAIL|FAILED)\b(?!\s*[=(]\s*\w+=)/
 
 type Build = {
   /** What is counted: `files` for a C compiler, `crates` for cargo, `tasks` for Gradle. */
@@ -99,17 +108,27 @@ export type Tally = {
   isPartial: boolean
   carry: string
   latest: string[]
-  failures: string[]
   /** Which reader matched most recently, so the rules line follows the tool that is talking. */
-  lastKind?: 'tests' | 'build' | 'fetch'
+  lastKind?: 'tests' | 'marks' | 'build' | 'fetch'
+  marks?: Marks
+  /** Some line holds PASS or FAIL further in, so a count of the marks would leave results out. */
+  hasInnerMark?: boolean
+  /** This is one turn of a loop, and turns before it may have gone unread. */
+  isOneTurn?: boolean
+  /** The command runs a test runner that prints one dot for each test. */
+  isDotted?: boolean
+  /** Lines with text read so far. */
+  lines: number
+  /** The newest error a program printed, and the count of lines at that time. */
+  error?: { text: string; at: number }
   tests?: Tests
   build?: Build
   fetch?: Fetch
   packages?: Packages
 }
 
-export function newTally(): Tally {
-  return { bytes: 0, isPartial: false, carry: '', latest: [], failures: [] }
+export function newTally(command = ''): Tally {
+  return { ...(DOT_RUNNER.test(command) ? { isDotted: true } : {}), bytes: 0, isPartial: false, carry: '', latest: [], lines: 0 }
 }
 
 const tests = (t: Tally): Tests => (t.tests ??= { passed: 0, failed: 0, skipped: 0, failedNames: [], isFinal: false })
@@ -133,14 +152,34 @@ function testResult(t: Tally, name: string, result: string) {
   t.lastKind = 'tests'
 }
 
-const FAILURE_WORD = /\b(error|errors|ERR!|fatal|failed|failure|failures|FAIL|panic|panicked|Traceback|exception|Abort(?:ed)?)\b|^\s*[✗✕×]/i
-const FAILURE_TYPE = /[a-z](?:Error|Exception)\b/
-const NOT_FAILURE =
-  /\b0 (errors?|failures?|failed)\b|\b(errors?|failures?|failed)\s*[=:]\s*0\b|-Werror|\bno (errors?|failures?)\b|without errors?|error[_-]?handl|on_?error|\berrorlevel|\.error\(|^\s*(PASS|ok)\b/i
+/**
+ * A line in which a program reports its own error: `TypeError: …`,
+ * `error: …`, `fatal: …`, `zsh: command not found: …`. A line that only holds
+ * the word, such as `3 turns, 0 with errors`, is none.
+ */
+const ERROR_LINE = [
+  /^(?:[\w$]+\.)*[A-Z]\w*(?:Error|Exception)(?:: \S|$)/,
+  /^\s*(?:npm )?(?:error|ERROR|Error|fatal|FATAL|ERR!)(?:\[\w+\])?:? (?!0\b|handl)(?=\S)/,
+  /^\s*(?:npm )?(?:error|ERROR|Error|fatal|FATAL|ERR!)(?:\[\w+\])?: \S/,
+  /^[\w./ -]{1,60}: (?:(?:line )?\d+: )?(?:[^:]{1,80}: )?(?:command not found|No such file or directory|Permission denied|Operation not permitted)\b/,
+  /^(?:panic: |thread '.*' panicked at |Segmentation fault|Uncaught \w*(?:Error|Exception)\b)/,
+]
+const isErrorLine = (line: string) => ERROR_LINE.some(shape => shape.test(line)) && !/^\s*(?:error|Error|ERROR)s? (?:rate|count|budget|bar|margin)/.test(line)
+
+/** Results printed as one letter each: Python's unittest, pytest -q. `...F..s` stands at the start of its line. */
+const DOTS = /^[.FEsxuX]*\.[.FEsxuX]*(?=(?:\s*\[\s*\d+%\])?\s*$)/
+/** The dots of one line, with the runner's own `[ 45%]` behind them or its test prints. */
+function dotsOf(line: string) {
+  const run = DOTS.exec(line)?.[0] ?? ''
+  const count = (letters: RegExp) => run.match(letters)?.length ?? 0
+  return { passed: count(/[.uX]/g), failed: count(/[FE]/g), skipped: count(/[sx]/g) }
+}
+const DOT_RUNNER = /\bunittest\b|\bpytest\b|\bmanage\.py test\b|\bpython[\d.]*\s+\S*tests?\b/
 
 /** Reads one clean line into the tally. Each reader looks for its own tool's lines. */
 export function readLine(t: Tally, line: string) {
   let m: RegExpMatchArray | null
+  if (/\b(?:PASS|FAIL)(?:ED)?\b/.test(line) && !MARK.test(line)) t.hasInnerMark = true
 
   // Python unittest -v, and the result of a slow test on the next line.
   if ((m = line.match(/^(\w+) \([\w.]+\)(?: \.\.\. ?(.*))?$/))) {
@@ -157,13 +196,24 @@ export function readLine(t: Tally, line: string) {
     const s = tests(t)
     s.total = Number(m[1])
     s.isFinal = true
+    s.isSummed = false
+    t.lastKind = 'tests'
+  } else if (t.tests?.isFinal && !t.tests.isSummed && t.tests.total !== undefined && (m = line.match(/^(OK|FAILED)(?: \((.*)\))?$/))) {
+    // unittest's own verdict, under its `Ran 92 tests`.
+    const s = t.tests
+    const count = (word: string) => Number((m?.[2] ?? '').match(new RegExp(`\\b${word}=(\\d+)`))?.[1] ?? 0)
+    s.failed = count('failures') + count('errors')
+    s.skipped = count('skipped')
+    s.passed = Math.max(0, (s.total ?? 0) - s.failed - s.skipped)
+    s.isSummed = true
     t.lastKind = 'tests'
   } else if ((m = line.match(/^(?:FAIL|ERROR): (\w+) \(/))) {
     addName(tests(t).failedNames, m[1] ?? 'a test')
+    t.lastKind = 'tests'
   }
 
   // pytest: the header count, verbose rows, progress rows of dots, the closing summary.
-  else if ((m = line.match(/^collected (\d+) items?/))) {
+  else if ((m = line.match(/^(?:collecting \.\.\. ?)?collected (\d+) items?(?!.*\bselected\b)/))) {
     tests(t).total = Number(m[1])
     t.lastKind = 'tests'
   } else if ((m = line.match(/^(\S+?)::(\S+) (PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b/))) {
@@ -181,13 +231,14 @@ export function readLine(t: Tally, line: string) {
     t.lastKind = 'tests'
   } else if ((m = line.match(/^FAILED (\S+?)::(\S+)/))) {
     addName(tests(t).failedNames, m[2] ?? 'a test')
-  } else if ((m = line.match(/^=+ (.*\b(?:passed|failed)\b.*) in [\d.]+s/))) {
+  } else if ((m = line.match(/^=+ (.*\b(?:passed|failed)\b.*) in [\d.]+s/) ?? line.match(/^((?:\d+ (?:passed|failed|skipped|errors?|warnings?|xfailed|xpassed|deselected)(?:, )?)+) in [\d.]+s/))) {
     const s = tests(t)
     const count = (word: string) => Number((m?.[1] ?? '').match(new RegExp(`(\\d+) ${word}`))?.[1] ?? 0)
     s.passed = count('passed')
     s.failed = count('failed') + count('errors?')
     s.skipped = count('skipped')
     s.isFinal = true
+    s.isSummed = true
     t.lastKind = 'tests'
   }
 
@@ -197,10 +248,10 @@ export function readLine(t: Tally, line: string) {
     t.lastKind = 'tests'
   } else if ((m = line.match(/^--- (PASS|FAIL|SKIP): (\S+)/))) {
     testResult(t, m[2] ?? 'a test', m[1] ?? 'SKIP')
-  } else if ((m = line.match(/^ok\s+(\S+)\s+[\d.]+s/))) {
+  } else if ((m = line.match(/^ok\s+(\S*[./]\S*|\w+)\s+(?:[\d.]+s|\(cached\))/))) {
     ;(t.packages ??= { ok: 0, failed: 0, failedNames: [] }).ok += 1
     t.lastKind = 'tests'
-  } else if ((m = line.match(/^FAIL\s+(\S+)\s+[\d.]+s/))) {
+  } else if ((m = line.match(/^FAIL\s+(\S*[./]\S*)\s+[\d.]+s$/))) {
     const p = (t.packages ??= { ok: 0, failed: 0, failedNames: [] })
     p.failed += 1
     addName(p.failedNames, m[1] ?? 'a package')
@@ -218,6 +269,7 @@ export function readLine(t: Tally, line: string) {
     s.skipped = count('skipped') + count('todo')
     s.total = count('total')
     s.isFinal = true
+    s.isSummed = true
     t.lastKind = 'tests'
   } else if ((m = line.match(/^(PASS|FAIL)\s+(\S+\.(?:test|spec)\.[jt]sx?)\b/))) {
     const s = tests(t)
@@ -229,6 +281,40 @@ export function readLine(t: Tally, line: string) {
     t.lastKind = 'tests'
   }
 
+  // Vitest, Node's own runner and Bun.
+  else if ((m = line.match(/^\s+Tests\s+(.*\d+ (?:passed|failed).*)$/))) {
+    const s = tests(t)
+    const count = (word: string) => Number((m?.[1] ?? '').match(new RegExp(`(\\d+) ${word}`))?.[1] ?? 0)
+    s.passed = count('passed')
+    s.failed = count('failed')
+    s.skipped = count('skipped')
+    s.isFinal = s.isSummed = true
+    t.lastKind = 'tests'
+  } else if ((m = line.match(/^(?:ℹ|#) (pass|fail) (\d+)$/) ?? line.match(/^ (\d+) (pass|fail)$/))) {
+    const s = tests(t)
+    const isWordFirst = /^\D/.test(m[1] ?? '')
+    const word = isWordFirst ? m[1] : m[2]
+    const n = Number(isWordFirst ? m[2] : m[1])
+    if (word === 'pass') s.passed = n
+    else {
+      s.failed = n
+      s.isFinal = s.isSummed = true
+    }
+    t.lastKind = 'tests'
+  } else if ((m = line.match(/^\((pass|fail|skip)\) (.+?)(?: \[[\d.]+m?s\])?$/))) {
+    testResult(t, m[2] ?? 'a test', m[1] ?? 'skip')
+  } else if ((m = line.match(/^Test Case '-\[\S+ (\w+)\]' (passed|failed|skipped)\b/))) {
+    testResult(t, m[1] ?? 'a test', m[2] ?? 'skipped')
+  }
+
+  // A script's own marks, one to a line.
+  else if ((m = line.match(MARK))) {
+    const marks = (t.marks ??= { pass: 0, fail: 0 })
+    if (m[1]?.startsWith('PASS')) marks.pass += 1
+    else marks.fail += 1
+    t.lastKind = 'marks'
+  }
+
   // Builds: C compilers, ninja, cmake, cargo, Gradle, make's own error line.
   else if ((m = line.match(/^(\S*\/)?(cc|gcc|clang|g\+\+|c\+\+|clang\+\+)\s.*\s-c\s.*?(\S+\.(?:c|cc|cpp|cxx|m|mm))\b/))) {
     const b = build(t)
@@ -236,7 +322,7 @@ export function readLine(t: Tally, line: string) {
     b.compiled += 1
     b.current = (m[3] ?? '').split('/').pop()
     t.lastKind = 'build'
-  } else if ((m = line.match(/^\[\s*(\d+)\/(\d+)\]\s+(.*)$/))) {
+  } else if ((m = line.match(/^\[\s*(\d+)\/(\d+)\]\s+((?:Building|Linking|Compiling|Generating|Emitting|Archiving|CXX|CC|AR|LD)\b.*)$/))) {
     const b = build(t)
     b.step = [Number(m[1]), Number(m[2])]
     const file = (m[3] ?? '').match(/(\S+\.\w+)\s*$/)?.[1]
@@ -296,11 +382,7 @@ export function readLine(t: Tally, line: string) {
     t.lastKind = 'fetch'
   }
 
-  if ((FAILURE_WORD.test(line) || FAILURE_TYPE.test(line)) && !NOT_FAILURE.test(line)) {
-    const kept = cut(line, 200)
-    if (!t.failures.includes(kept)) t.failures.push(kept)
-    if (t.failures.length > KEEP_FAILURES) t.failures.shift()
-  }
+  if (isErrorLine(line) && t.lastKind !== 'tests') t.error = { text: cut(line.trim(), 200), at: t.lines }
 }
 
 /**
@@ -315,7 +397,20 @@ export function feed(t: Tally, text: string, bytes: number) {
   t.carry = (redraw > 0 ? rest.slice(redraw) : rest).slice(-MAX_CARRY)
   for (const raw of parts) {
     const line = mask(cleanLine(raw))
+    if (t.isDotted === true && DOTS.test(line)) {
+      const dots = dotsOf(line)
+      const s = tests(t)
+      s.hasDots = true
+      s.passed += dots.passed
+      s.failed += dots.failed
+      s.skipped += dots.skipped
+      t.lastKind = 'tests'
+      continue
+    }
     if (!/[A-Za-z0-9]/.test(line)) continue
+    t.lines += 1
+    // A test that prints text can hide the dots beside it.
+    if (t.tests?.hasDots === true && !t.tests.isFinal) t.tests.isAtLeast = true
     readLine(t, line)
     t.latest.push(cut(line, 200))
     if (t.latest.length > KEEP_LATEST) t.latest.shift()
@@ -330,247 +425,141 @@ export function skipTo(t: Tally, bytes: number) {
   t.bytes = bytes
 }
 
-/** The newest lines, the unfinished one last. */
-export function newestLines(t: Tally): string[] {
-  const open = mask(cleanLine(t.carry))
-  return /[A-Za-z0-9]/.test(open) ? [...t.latest, cut(open, 200)].slice(-KEEP_LATEST) : t.latest
+/** The line that has not ended yet, as a person would see it. */
+const openLine = (t: Tally) => mask(cleanLine(t.carry))
+
+/** A progress bar, or a percent that a word such as `Downloading` or `Progress` explains. A score or a share is none. */
+const BAR = /[█▉▊▋▌▍▎▏▓▒░━╸■]{2,}|[=#>-]{4,}[> .\]]|\|\s*\d+\/\d+ \[/
+const PROGRESS_WORD = /^\W*(?:download|upload|progress|render|encod|install|copy|extract|build|bundl|fetch|receiving|resolving|writing|counting|compressing|transcod|process|export|import|convert|index|scan)\w*\b/i
+
+/** Progress that a line states itself. */
+export function progressOf(line: string | undefined): string | undefined {
+  if (line === undefined || !(BAR.test(line) || PROGRESS_WORD.test(line) || /^\s*\d{1,3}(?:\.\d+)?\s?%/.test(line))) return undefined
+  const percent = Number(line.match(/(?:^|[^\d.])(\d{1,3}(?:\.\d+)?)\s?%/)?.[1] ?? NaN)
+  const step = line.match(/\b(\d+)\s*\/\s*(\d+)\b/)
+  const [x, y] = [Number(step?.[1] ?? NaN), Number(step?.[2] ?? NaN)]
+  const isStep = y > 1 && x <= y
+  if (!(percent <= 100)) return isStep && BAR.test(line) ? `${x} of ${y} done` : undefined
+  return isStep ? `${Math.floor(percent)}% done, ${x} of ${y}` : `${Math.floor(percent)}% done`
 }
 
-/** Progress that the newest line states itself: a percent or a step of a total. */
-export function progressOf(line: string | undefined): { percent?: number; step?: [number, number] } {
-  if (line === undefined) return {}
-  const percent = line.match(/(?:^|[^\d.])(\d{1,3}(?:\.\d+)?)\s?%/)?.[1]
-  const step =
-    line.match(/\[\s*(\d+)\s*\/\s*(\d+)\s*\]/) ??
-    line.match(/\(\s*(\d+)\s*\/\s*(\d+)\s*\)/) ??
-    line.match(/\b(?:step|stage|batch|epoch|item|file|page|chunk|part|task|test|row|record)s?\s*(\d+)\s*(?:\/|of)\s*(\d+)\b/i) ??
-    line.match(/\b(\d+)\s+of\s+(\d+)\b/) ??
-    line.match(/\b(\d+)\/(\d+)\s+\[/)
-  const out: { percent?: number; step?: [number, number] } = {}
-  if (percent !== undefined && Number(percent) <= 100) out.percent = Math.round(Number(percent))
-  if (step) {
-    const [x, y] = [Number(step[1]), Number(step[2])]
-    if (y > 1 && x <= y) out.step = [x, y]
-  }
-  return out
+/** A line made for a person: it has words, and is no data, no file listing, no row of numbers and no code. */
+export function isReadable(line: string): boolean {
+  const text = line.trim()
+  if (/^(?:[{}\]<]|\[(?:[[{"'\]]|-?[\d.]+,)|"[^"]*":)/.test(text)) return false
+  if (/^[-dlbcps][-r][-w][-xsS]/.test(text) || /^total \d+$/.test(text)) return false
+  if (/^(?:File ".*", line \d+|Traceback \(most recent|at \S+ \(|\^+$|[~^]+$|import |from \S+ import |def |const |let |return\b|raise |self\.|(?:if|elif|for|while|with|except)\b.*:(?: *#.*)?$|\d+:["'])/.test(text)) return false
+  if (/^[\w.]+\(.*\)[;,]?$/.test(text)) return false
+  if (/^\[exited with code/.test(text)) return false
+  const words = text.match(/[A-Za-z’']{3,}/g) ?? []
+  const letters = words.join('').length
+  const marks = text.match(/[\d.,|$%{}()[\]<>=;_*\\/]/g)?.length ?? 0
+  return words.length > 0 && (letters >= marks || words.length >= 4)
 }
 
-/** What the command's own text says about where its output goes. */
 /** A pipe into a tool that prints only once its input ends. */
 const PIPED = /\|\s*(tail|head|sort|uniq|wc|less|more|jq|column|grep|awk|sed|xargs)\b/
 
+const REDIRECT = /(?:^|[^0-9&<>])(?:&>|1?>>?)\s*([^\s;&|]+)/
+
+/** The command sends output to a file somewhere, so a log may be open. */
+export const hasRedirect = (command: string) => /(?:&>|>>?)\s*(?![&\s]|\/dev\/null)/.test(command)
+
+/** What the command's own text says about where its output goes. */
 export function heldBack(command: string): string | undefined {
   const pipe = command.match(PIPED)
   if (pipe) return `The command pipes into ${pipe[1]}, so its output is held back until it ends.`
-  const redirect = command.match(/(?:^|[^0-9&<>])(?:&>|1?>>?)\s*([^\s;&|]+)/)
+  const redirect = command.match(REDIRECT)
   if (redirect && redirect[1] !== '/dev/null' && !/^&\d$/.test(redirect[1] ?? '')) return `The command writes its output to ${redirect[1]}, so little shows here.`
   return undefined
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-const names = (list: readonly string[], max = 2) => (list.length <= max ? list.join(', ') : `${list.slice(0, max).join(', ')} and others`)
-
-/**
- * The facts the rules computed, one per line, for the model and the guard.
- * Every number the line may state comes from here.
- */
-export function factsOf(t: Tally): string[] {
-  const facts: string[] = []
-  const counts = !t.isPartial
-  if (t.isPartial) facts.push('Part of the output was skipped, so nothing here is a full count.')
-  const s = t.tests
-  if (s) {
-    const done = s.passed + s.failed + s.skipped
-    if (counts && done > 0) facts.push(`Tests finished so far: ${done} (${s.passed} passed, ${s.failed} failed${s.skipped ? `, ${s.skipped} skipped` : ''})`)
-    if (counts && s.total !== undefined) facts.push(`Tests in this run: ${s.total}`)
-    if (counts && s.files) facts.push(`Test files finished so far: ${s.files.passed + s.files.failed} (${s.files.failed} failed)`)
-    if (s.failedNames.length > 0) facts.push(`Failed: ${names(s.failedNames, 4)}`)
-    if (s.current) facts.push(`Running now: ${s.current}`)
-    if (s.isFinal) facts.push('The test runner has printed its closing summary.')
-  }
-  const p = t.packages
-  if (p && counts) facts.push(`Packages tested: ${p.ok + p.failed} (${p.failed} failed${p.failedNames.length ? `: ${names(p.failedNames)}` : ''})`)
-  const b = t.build
-  if (b) {
-    if (counts && b.unit && b.compiled > 0) facts.push(`${b.unit === 'files' ? 'Files compiled' : b.unit === 'crates' ? 'Crates compiled' : 'Tasks run'} so far: ${b.compiled}`)
-    if (b.step) facts.push(`Build step: ${b.step[0]} of ${b.step[1]}`)
-    if (b.percent !== undefined) facts.push(`Build progress: ${b.percent}%`)
-    if (b.current) facts.push(`Working on: ${b.current}`)
-    if (counts && b.errors > 0) facts.push(`Build errors so far: ${b.errors}`)
-    if (b.firstError) facts.push(`First build error: ${b.firstError}`)
-  }
-  const f = t.fetch
-  if (f) {
-    if (counts && f.names.size > 0) facts.push(`Packages ${f.tool === 'pip' ? 'collected' : 'fetched'} so far: ${f.names.size}`)
-    if (f.latest) facts.push(`Latest package: ${f.latest}`)
-    if (f.finished) facts.push(`${f.tool ?? 'The installer'} says: ${f.finished}`)
-  }
-  const now = progressOf(newestLines(t).at(-1))
-  if (now.percent !== undefined) facts.push(`The newest line shows ${now.percent}%`)
-  if (now.step) facts.push(`The newest line shows ${now.step[0]} of ${now.step[1]}`)
-  return facts
-}
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
+const names = (list: readonly string[], max = 1) => (list.length <= max ? list.join(', ') : `${list.slice(0, max).join(', ')} and ${list.length - max} more`)
 
 function testsLine(t: Tally, s: Tests): string {
-  const done = s.passed + s.failed + s.skipped
-  const of = s.total !== undefined ? ` of ${s.total}` : ''
+  // The dots of the line that still grows count too.
+  const open = t.isDotted === true && !s.isFinal ? dotsOf(openLine(t)) : { passed: 0, failed: 0, skipped: 0 }
+  const failedCount = s.failed + open.failed
+  const done = s.passed + open.passed + failedCount + s.skipped + open.skipped
+  const of = s.total !== undefined && s.total >= done ? ` of ${s.total}` : ''
   const failed = s.failedNames.length > 0 ? ` (${names(s.failedNames)})` : ''
-  if (t.isPartial) return s.current ? `Running tests, now ${s.current}` : 'Running tests'
-  if (done === 0 && s.files && !s.isFinal) {
-    const filesDone = s.files.passed + s.files.failed
-    return s.files.failed > 0
-      ? `${plural(s.files.failed, 'test file')} failed so far${failed}; ${filesDone} files done`
-      : `Running tests: ${plural(filesDone, 'test file')} done, none failed so far`
+  if (s.isFinal && s.isSummed) {
+    const all = s.passed + s.failed
+    return s.failed > 0 ? `Tests ended: ${s.failed} of ${all} failed${failed}` : `Tests ended: ${plural(all, 'test')} passed`
   }
-  if (s.isFinal) return s.failed > 0 ? `Tests done: ${plural(s.failed, 'failure')}${failed}, ${s.passed} passed` : `Tests done: ${s.passed} passed, none failed`
-  const now = s.current ? `; now ${s.current}` : ''
-  if (s.failed > 0) return `${plural(s.failed, 'test')} failed so far${failed}; ${done}${of} done${now}`
-  return done > 0 ? `Running tests: ${done}${of} done, none failed so far${now}` : `Running tests${s.current ? `, now ${s.current}` : ''}`
+  if (s.isFinal) return failed ? `Tests ended, with failures${failed}` : `Tests ended${s.total === undefined ? '' : `: ${plural(s.total, 'test')} run`}`
+  if (t.isPartial) return s.current ? `Testing ${s.current}` : failed ? `Failed so far: ${names(s.failedNames)}` : 'Tests are running'
+  if (done === 0 && s.files) {
+    const files = s.files.passed + s.files.failed
+    return `${plural(files, 'test file')} done, ${s.files.failed > 0 ? `${s.files.failed} failed${failed}` : 'none failed'}`
+  }
+  if (done === 0) return s.current ? `Testing ${s.current}` : failed ? `Failed so far: ${names(s.failedNames)}` : 'Tests are running'
+  if (s.isAtLeast) return `${done}+${of} tests done${failedCount > 0 ? `, ${failedCount}+ failed${failed}` : ''}`
+  return `${done}${of} ${done === 1 && of === '' ? 'test' : 'tests'} done, ${failedCount > 0 ? `${failedCount} failed${failed}` : 'none failed'}`
 }
 
 function buildLine(t: Tally, b: Build): string {
-  if (b.firstError) return `Build error: ${b.firstError}`
+  if (b.firstError) return `Build error in ${b.firstError}`
   const unit = b.unit === 'crates' ? 'crate' : b.unit === 'tasks' ? 'task' : 'file'
-  const verb = b.unit === 'tasks' ? 'Running' : 'Compiling'
-  if (b.step) return `Building: step ${b.step[0]} of ${b.step[1]}${b.current ? `, ${b.current}` : ''}`
-  if (b.percent !== undefined) return `Building: ${b.percent}% done${b.current ? `, ${b.current}` : ''}`
-  if (t.isPartial || b.compiled === 0) return `${verb} ${b.current ?? 'the project'}`
-  return `${verb} ${b.current ?? `${unit}s`}, ${plural(b.compiled, unit)} so far`
+  const now = b.current ? `, now ${b.current}` : ''
+  if (b.step) return `Building ${b.step[0]} of ${b.step[1]}${now}`
+  if (b.percent !== undefined) return `${b.percent}% built${now}`
+  if (t.isPartial || b.compiled === 0) return `Building ${b.current ?? 'the project'}`
+  return `${plural(b.compiled, unit)} built so far${now}`
 }
 
 function fetchLine(t: Tally, f: Fetch): string {
-  const tool = f.tool ?? 'The installer'
-  if (f.finished) return `${tool} finished: ${f.finished}`
-  if (t.isPartial || f.names.size === 0) return `${tool} is downloading packages${f.latest ? `, latest ${f.latest}` : ''}`
-  return `${tool} is downloading packages: ${f.names.size} so far${f.latest ? `, latest ${f.latest}` : ''}`
+  if (f.finished) return `${f.tool ?? 'Install'} ended: ${f.finished}`
+  const latest = f.latest ? `, now ${f.latest}` : ''
+  if (t.isPartial || f.names.size === 0) return `Downloading packages${latest}`
+  return `${plural(f.names.size, 'package')} downloaded so far${latest}`
 }
 
-/** The line the rules write with no model: counts only where they cover the whole output. */
-export function rulesLine(t: Tally, command: string): string {
-  const failure = t.failures.at(-1)
+/** The fact the output proves: a count, a progress figure, an error or the newest line. */
+export function factOf(t: Tally): string | undefined {
   const kind = t.lastKind
-  const line =
-    kind === 'tests' && t.tests
-      ? testsLine(t, t.tests)
-      : kind === 'tests' && t.packages
-        ? `Go packages: ${t.packages.ok + t.packages.failed} tested, ${t.packages.failed} failed`
-        : kind === 'build' && t.build
-          ? buildLine(t, t.build)
-          : kind === 'fetch' && t.fetch
-            ? fetchLine(t, t.fetch)
-            : undefined
-  if (line) return cut(line, MAX_LINE)
-  const newest = newestLines(t)
-  const now = progressOf(newest.at(-1))
-  if (now.step) return cut(`Step ${now.step[0]} of ${now.step[1]}${now.percent !== undefined ? ` (${now.percent}%)` : ''}`, MAX_LINE)
-  if (now.percent !== undefined) return `${now.percent}% done`
-  if (failure) return cut(`Error seen: ${failure.trim()}`, MAX_LINE)
-  const last = newest.at(-1)
-  if (last) return cut(`Last printed: ${last.trim()}`, MAX_LINE)
-  const held = heldBack(command)
-  if (held?.includes('pipes')) return cut(`Nothing shown yet: it pipes into ${command.match(PIPED)?.[1] ?? 'another command'}, so results show at the end`, MAX_LINE)
-  if (held) return 'Nothing shown yet: it writes to a file'
-  return 'Nothing printed yet'
-}
-
-export const SYSTEM = [
-  'You write the one status line a person sees in Claude Code while a long shell command runs.',
-  'Speak as Claude, in plain words, to someone who may not read code.',
-  'Rules:',
-  '- One line, at most 12 words, present tense, no ending full stop.',
-  '- Say what is happening now. Say how far along only with numbers listed under Facts.',
-  '- Write no number that is not under Facts. Do not estimate, round or total counts. Numbers in Claude\'s description are guesses: leave them out.',
-  '- Name things in plain words: "the billing tax test", not test_33_billing_tax. Short file names are fine.',
-  '- If the facts or the lines show an error or a failure, lead with it.',
-  '- Do not mention time, durations, line counts or the word output. The time is shown beside your line.',
-  '- If a note says the output is held back, say what the command is doing and that results show at the end.',
-  '- Never claim success, or guess at progress or causes, beyond what the facts and lines show.',
-  'Reply with the line only.',
-].join('\n')
-
-export type Ask = {
-  command: string
-  description?: string
-  tally: Tally
-  quietMs: number
-  previous?: string
-}
-
-/** The model's prompt, and the texts the reply's numbers and names are checked against. */
-export function promptFor(ask: Ask): { prompt: string; facts: string; sent: string } {
-  const t = ask.tally
-  const facts = factsOf(t)
-  const lines = newestLines(t)
-  const held = heldBack(ask.command)
-  const failures = t.failures.filter(one => !lines.includes(one)).slice(-8)
-  const prompt = [
-    `Command: ${mask(cut(ask.command, 300))}`,
-    ask.description ? `Claude described it as: ${mask(cut(ask.description, 200))}` : undefined,
-    facts.length > 0 ? `Facts counted from the whole output so far:\n${facts.map(one => `- ${one}`).join('\n')}` : 'Facts: none counted.',
-    held ? `Note: ${held}` : undefined,
-    ask.quietMs > 20000 ? `Note: nothing new has been printed for ${Math.round(ask.quietMs / 1000)} seconds.` : undefined,
-    failures.length > 0 ? `Earlier error and failure lines:\n${failures.join('\n')}` : undefined,
-    lines.length > 0 ? `Newest lines, last at the bottom:\n${lines.join('\n')}` : 'Nothing has been printed yet.',
-    ask.previous ? `Your previous line: ${ask.previous}` : undefined,
-  ]
-    .filter(part => part !== undefined)
-    .join('\n')
-  return { prompt, facts: facts.join('\n'), sent: [ask.command, ask.description ?? '', ...lines, ...failures].join('\n') }
-}
-
-const NUMBER_WORDS: Readonly<Record<string, number | undefined>> = {
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
-  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
-  eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, hundred: 100,
-  dozen: 12, dozens: undefined, hundreds: undefined, thousands: undefined, half: undefined,
-  couple: undefined, several: undefined, few: undefined,
-}
-
-const value = (token: string) => String(Number(token.replace(/[,%]/g, '')))
-
-/**
- * The first number or count word in the reply that the facts do not hold,
- * else undefined. A number inside a name (`mod18`, `python3`) passes when the
- * name was in what the model was sent.
- */
-export function unbackedNumber(reply: string, facts: string, sent: string): string | undefined {
-  const allowed = new Set((facts.match(/\d+(?:\.\d+)?/g) ?? []).map(value))
-  const seen = `${facts}\n${sent}`.toLowerCase()
-  for (const m of reply.matchAll(/[A-Za-z_]*\d[\d,.]*%?[A-Za-z_]*/g)) {
-    const token = m[0].replace(/[.,]+$/, '')
-    if (/[A-Za-z_]/.test(token)) {
-      if (!seen.includes(token.toLowerCase())) return token
-      continue
-    }
-    if (allowed.has(value(token))) continue
-    if (/\d\.\d/.test(token) && sent.includes(token)) continue
-    return token
+  // An error goes once 25 newer lines have followed it.
+  const error = t.error !== undefined && t.lines - t.error.at < KEEP_LATEST ? t.error.text : undefined
+  const open = openLine(t)
+  if (kind === undefined && t.isDotted === true && DOTS.test(open)) return testsLine(t, tests(t))
+  if (kind === 'tests' && t.tests) return testsLine(t, t.tests)
+  if (kind === 'tests' && t.packages) {
+    const { ok, failed, failedNames } = t.packages
+    return `${plural(ok + failed, 'Go package')} tested, ${failed > 0 ? `${failed} failed (${names(failedNames)})` : 'none failed'}`
   }
-  for (const m of reply.toLowerCase().matchAll(/\b[a-z]+\b/g)) {
-    if (!(m[0] in NUMBER_WORDS)) continue
-    const n = NUMBER_WORDS[m[0]]
-    if (n === undefined || !allowed.has(String(n))) return m[0]
-  }
-  return undefined
+  if (kind === 'build' && t.build) return buildLine(t, t.build)
+  if (kind === 'fetch' && t.fetch) return fetchLine(t, t.fetch)
+  if (error !== undefined) return `Printed an error: ${error}`
+  if (kind === 'marks' && t.marks && !t.isPartial && !t.hasInnerMark && t.isOneTurn !== true) return `${t.marks.pass} PASS, ${t.marks.fail} FAIL so far`
+  const progress = progressOf(open) ?? progressOf(t.latest.at(-1))
+  if (progress !== undefined) return progress
+  const last = t.latest.findLast(isReadable)
+  return last === undefined ? undefined : `Last printed: ${shorten(last)}`
 }
 
-/** The reply as a line to show, or why it is refused. */
-export function acceptReply(text: string, facts: string, sent: string): { line: string } | { refused: string } {
-  const last = text
-    .split('\n')
-    .map(one => one.trim())
-    .filter(Boolean)
-    .at(-1)
-  if (last === undefined) return { refused: 'empty' }
-  const line = last
-    .replace(/^(?:[-*•]\s+|line:\s*|status:\s*)/i, '')
-    .replace(/^["'`“‘]+|["'`”’]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\.$/, '')
+/** A printed line without its clock, its bullet and the folders of its paths, so the words fit. */
+function shorten(line: string): string {
+  const text = line
     .trim()
-  if (line.length === 0) return { refused: 'empty' }
-  if (line.length > MAX_LINE) return { refused: `too long (${line.length})` }
-  const number = unbackedNumber(line, facts, sent)
-  if (number !== undefined) return { refused: `number not in the facts: ${number}` }
-  return { line: mask(line) }
+    .replace(/^\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?Z?\]?\s+/, '')
+    .replace(/^(?:[-=#*]{2,}|[-*•>])\s*/, '')
+    .replace(/(^|[\s'"(=])(?:~|\.{1,2})?\/(?:[^\s'"/]+\/){2,}([^\s'"/]+)/g, '$1…/$2')
+    .replace(/\s+/g, ' ')
+  return text === '' ? line.trim() : text
+}
+
+/** The whole line: the step, when the command has several, and the fact or the program's name. */
+export function rulesLine(t: Tally, command: string, doing?: Doing): string {
+  if (doing?.wait !== undefined && doing.isWeak !== true) return cut(doing.wait, MAX_LINE)
+  const fact = factOf(t)
+  const step = doing?.place !== undefined ? `Step ${doing.place} of ${doing.count}` : undefined
+  const pipe = command.match(PIPED)?.[1]
+  if (fact !== undefined) return cut(step ? `${step}, ${doing?.label}: ${fact}` : fact, MAX_LINE)
+  if (doing?.wait !== undefined) return cut(doing.wait, MAX_LINE)
+  const printed = t.lines === 0 ? 'nothing to show yet' : t.isPartial || t.isOneTurn === true ? undefined : `${plural(t.lines, 'line')} printed`
+  if (doing?.label !== undefined) return cut([step ? `${step}: ${doing.label}` : `Running ${doing.label}`, step && t.lines === 0 ? undefined : printed].filter(Boolean).join(', '), MAX_LINE)
+  if (t.lines > 0 && !t.isPartial && t.isOneTurn !== true) return `${plural(t.lines, 'line')} printed so far`
+  if (pipe) return `The output goes through ${pipe} and shows at the end`
+  return 'Nothing to show yet'
 }

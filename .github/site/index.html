@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0604">
+<title>ticker: see what a long command is really doing</title>
+<meta name="description" content="ticker is a free Claude Code mod that shows what a long command is really doing, in one plain line under it, while it runs. Install it in one click.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ticker">
+<meta property="og:description" content="Is it still going in there? A free Claude Code mod that shows what a long command is really doing, in one plain line under it, while it runs.">
+<meta property="og:url" content="https://adamalshoomary.github.io/ticker/">
+<meta property="og:image" content="https://adamalshoomary.github.io/ticker/card.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23170b06'/%3E%3Cpath d='M16 4c5 0 9 8 9 14.200a9 9.800 0 0 1-18 0C7 12 11 4 16 4z' fill='%23ffb648'/%3E%3Cpath d='M19 10c3 2 4 6 3 10-1 3-4 5-7 4-3-.8-4-3.500-2-4.600 1.500-.8 2.500.6 4 .3 2-.4 1.800-3.200.6-5-1.200.6-3 1.800-4.600 1.200-1.400-.6-.6-4 1.400-5.400 1.400-1 3.200-1.200 4.600-.5z' fill='%238c2418'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/barlow-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="modulepreload" href="vendor/three.module.min.js">
+<style>
+  @font-face { font-family: "Barlow Condensed"; font-weight: 500; font-display: swap; src: url(fonts/barlow-500.woff2) format("woff2"); }
+  @font-face { font-family: "Barlow Condensed"; font-weight: 600; font-display: swap; src: url(fonts/barlow-600.woff2) format("woff2"); }
+  @font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url(fonts/barlow-700.woff2) format("woff2"); }
+  @property --lamp { syntax: "<percentage>"; inherits: false; initial-value: 118%; }
+  :root { --night: #050304; --pink: #ff2f7e; --face: "Barlow Condensed", "Arial Narrow", sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--night); }
+  body { color: #fff; font: 500 19px/1.4 var(--face); -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
+  .js:not(.fallback), .js:not(.fallback) body { height: 100%; overflow: hidden; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; touch-action: none; }
+  .live #view { opacity: 1; } .card #view { width: 1280px; height: 640px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* The name, dark on dark until a lamp passes behind the letters. */
+  .name { position: fixed; inset: 0; z-index: 2; margin: 0; display: none; place-content: center; pointer-events: none; font: 700 clamp(96px, 17vw, 270px)/1 var(--face); letter-spacing: -.012em; }
+  .name span { display: block; padding: .1em .3em .16em; color: transparent; -webkit-background-clip: text; background-clip: text; background-image: radial-gradient(ellipse 46% 120% at var(--lamp) 54%, #fff3cf 0, #ffc65a 16%, #ea7a22 36%, #8a2b10 62%, #24100a 100%); }
+  .js:not(.fallback):not(.still) .name { display: grid; } .js .name span { animation: pass 1.9s cubic-bezier(.45, 0, .3, 1) both; } .live .name { animation: away .55s .45s ease-in both; }
+  @keyframes pass { from { --lamp: -45%; } to { --lamp: 74%; } } @keyframes away { to { opacity: 0; visibility: hidden; } }
+
+  /* The words, at the foot of the picture. They come up once something has moved in there, and stay. */
+  .words { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; padding: 13vh 3.2vw max(3.6vh, env(safe-area-inset-bottom)); background: linear-gradient(to top, rgba(6, 3, 3, .78), rgba(6, 3, 3, .42) 45%, rgba(6, 3, 3, 0)); pointer-events: none; opacity: 0; transition: opacity 1.1s; }
+  .words p { margin: 0; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); } .big { font-weight: 700; font-size: clamp(30px, 2.75vw, 46px); line-height: 1.05; } .small { font-size: clamp(16.5px, 1.42vw, 23px); line-height: 1.3; margin-top: 6px !important; color: rgba(255, 255, 255, .88); text-wrap: balance; }
+  .live .words { display: block; } .told .words { opacity: 1; } .still .words { transition: none; } .tall .words { text-align: center; padding-inline: 20px; }
+  .card .words { width: 1280px; top: 0; bottom: auto; padding: 40px 0 0 46px; background: none; text-shadow: none; } .card .words .big { font-size: 35px; } .card .words .small { display: none; }
+  .card-name { display: none; } .card .card-name { display: block; font-weight: 700; font-size: 118px; line-height: .84; letter-spacing: -.012em; margin: 0 0 14px -4px; color: #ffd27a; }
+
+  /* The links. With the barn running, they lie unseen over the keys on the crate. */
+  .keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+  .js:not(.live):not(.fallback) .keys { opacity: 0; }
+  .live .keys { position: relative; z-index: 3; }
+  .live .keys a, .live .keys button { appearance: none; border: 0; border-radius: 6px; cursor: pointer; position: fixed; left: 0; top: 0; padding: 0; background: none; color: transparent; font-size: 1px; overflow: hidden; white-space: nowrap; user-select: none; touch-action: manipulation; }
+  .live .keys :focus-visible { outline: 3px solid #fff; outline-offset: 3px; box-shadow: 0 0 0 9px #14080a; }
+  .line { margin: 0; text-align: center; user-select: all; overflow-wrap: anywhere; color: rgba(255, 255, 255, .8); }
+  .js:not(.fallback) .line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* The plain page, for a browser with no 3D or no scripts: the same picture, held still, with ordinary buttons under it. */
+  .fallback #view, html:not(.js) #view, .fallback .name, html:not(.js) .name { display: none; }
+  .fallback body, html:not(.js) body { display: flex; flex-direction: column; align-items: center; gap: 24px; min-height: 100vh; padding: 0 0 34px; }
+  .plain { display: none; } .fallback .plain, html:not(.js) .plain { display: block; width: 100%; height: min(62vh, 56vw); min-height: 260px; object-fit: cover; object-position: 40% 30%; }
+  .fallback .words, html:not(.js) .words { display: block; position: static; opacity: 1; padding: 0 22px; background: none; text-align: center; }
+  html:not(.live) .keys a, html:not(.live) .keys button { appearance: none; border: 0; border-radius: 8px; padding: 13px 20px; background: #35251f; color: #fff; font: 600 19px/1.2 var(--face); letter-spacing: .05em; text-transform: uppercase; text-decoration: none; cursor: pointer; }
+  html:not(.live) #k-install { background: #e0125f; font-weight: 700; font-size: 25px; padding: 14px 28px; } html:not(.live) .keys :focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  html:not(.live) #k-sound, html:not(.js) #k-copy { display: none; } .fallback .line, html:not(.js) .line { padding: 0 22px; }
+  @media (prefers-reduced-motion: reduce) { .name span { animation: none !important; } }
+</style>
+<script>document.documentElement.classList.add("js");</script>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+</head>
+<body>
+<canvas id="view" aria-hidden="true"></canvas>
+<p class="name" aria-hidden="true"><span>ticker</span></p>
+<img class="plain" src="barn.jpg" alt="A dark barn at night. A farmer holds a lamp behind an egg taller than he is. Its light shows a small creature curled up inside, with one eye open. A hen looks up at it." loading="lazy">
+<h1 class="sr">ticker</h1>
+<div class="words">
+  <p class="card-name" aria-hidden="true">ticker</p>
+  <p class="big">Is it still going in there?</p>
+  <p class="small">ticker shows what a long command is really doing, while it runs. Free, for the Claude Code desktop app on macOS.</p>
+</div>
+<nav class="keys" aria-label="Install ticker">
+  <a id="k-install" href="claude://code/new?q=Install%20the%20ticker%20mod%20from%20https%3A%2F%2Fgithub.com%2Fadamalshoomary%2Fticker.">Install in Claude Code</a>
+  <button id="k-copy" type="button">Copy the install line</button>
+  <a id="k-github" href="https://github.com/adamalshoomary/ticker" target="_blank" rel="noopener">GitHub</a>
+  <button id="k-sound" type="button" aria-pressed="false">Sound</button>
+</nav>
+<p class="line">Install the ticker mod from https://github.com/adamalshoomary/ticker.</p>
+<p class="sr" id="say" role="status" aria-live="polite"></p>
+<script type="module" src="barn/main.js"></script>
+</body>
+</html>

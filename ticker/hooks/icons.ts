@@ -33,10 +33,13 @@ const UNDRAW_AT = (HOLD_S / (HOLD_S + UNDRAW_S)) * 100
 const DOT_AT = ((HOLD_S + UNDRAW_S * 0.73) / (HOLD_S + UNDRAW_S)) * 100
 const UNDRAW = `@keyframes o{0%,${UNDRAW_AT.toFixed(1)}%{stroke-dashoffset:0;stroke-width:2.3px;animation-timing-function:${EASE_IN_OUT}}${DOT_AT.toFixed(1)}%{stroke-dashoffset:99.5;stroke-width:2.3px;animation-timing-function:${EASE_IN_OUT}}100%{stroke-dashoffset:99.5;stroke-width:0}}`
 
-/** One frame's markup at `px`, its left edge `inset` pixels before the wave starts, so the wave lines up under a row's text. */
-function frame(px: number, inset: number, style: string, body: string) {
-  const units = (inset * 24) / px
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${px + inset}" height="${px}" viewBox="${-units} 0 ${24 + units} 24">${style}${body}</svg>`
+/** Empty room beside the wave, in CSS pixels: `inset` left of it, `tail` between it and the words. */
+export type Room = { inset: number; tail: number }
+
+/** One frame's markup: the wave at `px`, with its empty room inside the frame, so the wave and the words line up with the row above. */
+function frame(px: number, { inset, tail }: Room, style: string, body: string) {
+  const width = px + inset + tail
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${px}" viewBox="${(-inset * 24) / px} 0 ${(width * 24) / px} 24">${style}${body}</svg>`
 }
 
 /** The sway, in step with a wave first drawn `ageS` seconds ago. */
@@ -48,28 +51,28 @@ function sway(ageS: number) {
  * The wave while its command runs. A wave first drawn `ageS` seconds ago
  * carries on where it was; at 0 it draws itself in from the dot.
  */
-export function waveRunning(px: number, inset: number, ageS = 0): string {
+export function waveRunning(px: number, room: Room, ageS = 0): string {
   const draw = ageS < DRAW_S ? `i ${DRAW_S}s ${EASE_OUT} ${(-ageS).toFixed(2)}s both,` : ''
-  return frame(px, inset, `<style>.w{animation:${draw}${sway(ageS)}}${DRAW_IN}${SWAY}</style>`, `<path class="w" d="${WAVE}" ${LINE}/>`)
+  return frame(px, room, `<style>.w{animation:${draw}${sway(ageS)}}${DRAW_IN}${SWAY}</style>`, `<path class="w" d="${WAVE}" ${LINE}/>`)
 }
 
 /**
  * The wave as its line goes: drawn over the running wave, it holds still for
  * HOLD_S while its frame loads, then draws back into the dot, which shrinks away.
  */
-export function waveUndraw(px: number, inset: number, ageS: number): string {
-  return frame(px, inset, `<style>.w{animation:o ${HOLD_S + UNDRAW_S}s linear both,${sway(ageS)}}${UNDRAW}${SWAY}</style>`, `<path class="w" d="${WAVE}" ${LINE}/>`)
+export function waveUndraw(px: number, room: Room, ageS: number): string {
+  return frame(px, room, `<style>.w{animation:o ${HOLD_S + UNDRAW_S}s linear both,${sway(ageS)}}${UNDRAW}${SWAY}</style>`, `<path class="w" d="${WAVE}" ${LINE}/>`)
 }
 
 /** An empty frame the size of the wave's, drawn in its place once the undraw covers it. */
-export function waveCleared(px: number, inset: number): string {
-  return frame(px, inset, '', '')
+export function waveCleared(px: number, room: Room): string {
+  return frame(px, room, '', '')
 }
 
-// The band's icons, the same block in each of Adam's mods. An icon draws at
+// The band's icons, the same block in each of my mods. An icon draws at
 // ICON_PX in a frame INSET pixels wider on the left, so it sits centred over
 // the prompt box's + and the row's words start where the working row's do.
-// Measured in desktop app 4.29.0 (Q26).
+// Measured in desktop app 4.29.0.
 
 /** CSS pixels: the icon's size, and the empty room left of it. */
 export const ICON_PX = 16

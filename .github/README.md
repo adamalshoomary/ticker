@@ -4,16 +4,14 @@
 
 **See what a long command is doing, in plain words.**
 
-[![Release](https://img.shields.io/github/v/release/adamalshoomary/ticker?label=release&color=1d5fb8)](https://github.com/adamalshoomary/ticker/releases/latest)
+[![Release](https://img.shields.io/github/v/release/adamalshoomary/ticker?label=release&color=e0125f)](https://github.com/adamalshoomary/ticker/releases/latest)
 [![Licence](https://img.shields.io/badge/licence-MIT-718096)](/ticker/LICENSE)
 
-<a href="https://adamalshoomary.github.io/ticker/"><img src="/ticker/site/install-button.svg" alt="Install ticker" height="44"></a>
+<a href="https://adamalshoomary.github.io/ticker/"><img src="/.github/site/install-button.svg" alt="Install ticker" height="44"></a>
 
 </div>
 
-![Two desktop app chats run the same command: download the requests library, install its packages and run its 618 tests. The right chat has ticker, and the line under the command says how the tests are going and that one timeout test failed. The left chat shows only "Cloning requests, install dev deps, run tests". Both end with Claude's summary.](/ticker/docs/demo.gif)
-
-<p align="center"><sub><a href="/ticker/docs/demo.mp4">Full run, slower</a></sub></p>
+<a href="https://adamalshoomary.github.io/ticker/"><img src="/.github/site/card.png" alt="A dark barn at night. A farmer holds a lamp behind an egg taller than he is. The light shows a small creature curled up inside, with one eye open. A hen looks up at it. The words say: ticker. Is it still going in there? A crate on the right carries the keys Install, Copy and GitHub."></a>
 
 ## Install
 
@@ -32,27 +30,15 @@ In the desktop app: click **+** next to the prompt box, then **Plugins**, then *
 
 ## What you see
 
-![A running command's row, "Running the requests tests, 36s". Under it, ticker's wave and line: "Running the requests tests; 25 passed so far, none failed".](/ticker/docs/line.png)
+![A running command's row, "Running the requests tests, 40s". Under it, ticker's orange wave and line: "319 of 361 tests done, 1 failed (TestTimeout::test_connect_timeout[timeout0])".](/ticker/docs/line.png)
 
-A command that runs for 30 seconds gets a line under it. The line says how far the command is and what failed. It goes when the command ends. Commands in the background get the line too.
-
-## Two ways to write the line
-
-| Haiku (the default) | Free mode |
-|---|---|
-| *Building module 15 of 30, no errors so far* | *Step 15 of 30* |
-| Haiku, Claude's smallest model, writes a sentence. | ticker writes the line from its own counts. |
-| Uses a tiny bit of your plan. | Costs nothing. |
-
-Type `/ticker` in the chat to switch between them.
+A command that runs for 30 seconds gets a line under it. The line says which step runs, how far it is and what failed. For a command that only waits, it says what it waits for. The line goes when the command ends. Commands in the background get the line too.
 
 <details>
-<summary>Cost and privacy</summary>
+<summary>Privacy</summary>
 
-- Haiku is asked at 30 seconds, then every 20 seconds while the command prints. It is asked every 60 seconds while the command is quiet, and 30 times per command at most.
-- Each call uses your own login. With an API key, a call costs about $0.0001.
-- Each call sends the command, its description and the newest 25 lines. Keys, tokens and passwords are hidden first.
-- If a command prints secrets, use free mode.
+- ticker reads the output and the command's process list on your computer. It sends neither anywhere.
+- Keys, tokens and passwords that ticker recognises show as `[hidden]` in the line.
 
 </details>
 
@@ -64,23 +50,34 @@ Once a day, ticker checks GitHub for a new version. When one is out, a line abov
 </details>
 
 <details>
+<summary>What ticker adds to a command</summary>
+
+A command such as `npm test | tail -20` prints nothing until it ends. ticker adds a step before the pipe that copies the output to a file, and reads the file.
+
+- The command's output and exit code stay the same. The test runs 44 kinds of command with and without the step, in zsh and bash.
+- Only a command that is already allowed to run gets the step. Your permission rules judge the command that Claude wrote.
+- Only your user account can read the copy. It holds 1 MB at most, and ticker deletes it when the command ends. A command under 20 seconds leaves no copy.
+- When a command writes to a log file, ticker reads the log and adds nothing.
+
+</details>
+
+<details>
 <summary>Limits</summary>
 
 - A command that ends within 30 seconds gets no line.
-- A command that pipes into `tail`, `grep` or `sort` shows little until it ends. The line says so.
-- When Claude folds several commands into one box, the line shows only while the box is open.
+- A command that waits for your approval, or for auto mode's, runs without the copy step. If it pipes into `tail` or `grep`, the line names the program that runs, with no count.
+- When Claude folds several commands into one box, the closed box shows the line of one command: the latest that still runs.
 - ticker reads a file that Claude Code does not document. An update to Claude Code can blank the line. Commands still run.
-- Tested in the desktop app on macOS, Claude Code 2.1.309. Linux and Windows are untested.
+- Tested in the desktop app on macOS, Claude Code 2.1.354. Linux and Windows are untested.
 
 </details>
 
 <details>
 <summary>How it works</summary>
 
-1. Every 5 seconds, ticker reads the new output of each running command.
-2. Its rules count tests, files and steps for Python, pytest, Go, cargo, jest, C compilers, make, ninja, cmake, Gradle, npm and pip. For other tools, the line is the last printed line.
-3. At 30 seconds, the rules line shows. Haiku then writes a sentence from the counts.
-4. ticker checks each number in the sentence against its counts. If a number does not match, the rules line stays.
+1. Every 5 seconds, ticker reads the new output of each running command: Claude Code's own file, ticker's copy, or the command's log. It also lists the command's own processes, to see which step runs.
+2. Its rules count tests, files and packages for Python, pytest, Go, cargo, jest, vitest, Node, Bun, C compilers, make, ninja, cmake, Gradle, npm and pip. They count the `PASS` and `FAIL` lines of your own scripts too. For other tools, the line is the last printed line.
+3. At 30 seconds, the line shows. It changes when a count, a step or the last printed line changes.
 
 To check the mod, run `claude plugin validate ticker` and `claude plugin test ticker` in this repository.
 
